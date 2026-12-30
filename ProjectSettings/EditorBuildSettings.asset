@@ -6,7 +6,19 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/Scenes/SampleScene.unity
-    guid: 99c9720ab356a0642a771bea13969a05
+    path: Assets/Scripts/MainMenu.unity
+    guid: cff18c5962267144eaa3fa833138957c
+  - enabled: 1
+    path: Assets/Scenes/CharacterSelect.unity
+    guid: 89c6eb1f909b88a4999d161a06af53d2
+  - enabled: 1
+    path: Assets/Scenes/Fight.unity
+    guid: 63131e6e34ac6054ca5699697ac460b8
+  - enabled: 1
+    path: Assets/Scenes/Replays.unity
+    guid: e3dd9f0479100d446b3dccabc5dffad1
+  - enabled: 1
+    path: Assets/Scenes/Online.unity
+    guid: 8f11446d41f4e414f800f4e2b8f94b0b
   m_configObjects:
-    com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
+    com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 2bcd2660ca9b64942af0de543d8d7100, type: 3}

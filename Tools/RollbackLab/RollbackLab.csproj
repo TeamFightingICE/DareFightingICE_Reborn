@@ -1,0 +1,16 @@
+<!-- Rollback prediction experiments: records ZEN-vs-ZEN matches between test players (PersonaAi, CPU, ...),
+     builds player and character input profiles, and replays held-out matches through RollbackEmulator (an exact
+     model of GGPO's prediction and rollback) with each prediction mode. Usage and options: see Program.cs. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RootNamespace>DFIR.RollbackLab</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CoreTests/Core/DFIR.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,16 @@
+{
+    "name": "DFIR.Netcode",
+    "rootNamespace": "DFIR.Netcode",
+    "references": [
+        "DFIR.Core"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}

@@ -1,0 +1,370 @@
+diff --git a/src/include/ggponet.h b/src/include/ggponet.h
+index f814607..792b750 100644
+--- a/src/include/ggponet.h
++++ b/src/include/ggponet.h
+@@ -426,6 +426,39 @@ GGPO_API GGPOErrorCode __cdecl ggpo_set_frame_delay(GGPOSession *,
+                                                     GGPOPlayerHandle player,
+                                                     int frame_delay);
+ 
++/*
++ * DFIR fork (DareFightingIceReborn) --
++ *
++ * GGPOPredictInputCallback: asked for the input of a player whose input for
++ * 'frame' has not arrived yet.
++ *
++ * queue               - the player's input queue (0-based player index).
++ * frame               - the frame being predicted.
++ * last_received_frame - newest frame whose input for this player has arrived
++ *                       (-1 = none yet).
++ * prediction          - 'size' bytes, already holding GGPO's own guess (the
++ *                       last received input, or zeros).  Overwrite it to
++ *                       predict something else.
++ *
++ * Return true if 'prediction' was written, false to keep GGPO's guess.  Every
++ * frame is checked against the guess that was actually used for it, so the
++ * guess may differ from frame to frame.  Guesses only affect frames that will
++ * be checked (and rolled back if wrong), so they cannot desync a session.
++ */
++typedef bool (__cdecl *GGPOPredictInputCallback)(int queue, int frame, int last_received_frame,
++                                                 void *prediction, int size);
++
++/*
++ * ggpo_set_input_predictor (DFIR fork) --
++ *
++ * Use 'predict' instead of GGPO's own guess ("the last received input") for
++ * players whose input has not arrived.  NULL (the default) restores the
++ * unmodified upstream behaviour.  Peer-to-peer sessions only (synctest and
++ * spectator sessions never predict; they return GGPO_ERRORCODE_UNSUPPORTED).
++ */
++GGPO_API GGPOErrorCode __cdecl ggpo_set_input_predictor(GGPOSession *,
++                                                        GGPOPredictInputCallback predict);
++
+ /*
+  * ggpo_idle --
+  * Should be called periodically by your application to give GGPO.net
+diff --git a/src/lib/ggpo/backends/backend.h b/src/lib/ggpo/backends/backend.h
+index fedbe5e..01943ec 100644
+--- a/src/lib/ggpo/backends/backend.h
++++ b/src/lib/ggpo/backends/backend.h
+@@ -24,6 +24,7 @@ struct GGPOSession {
+    virtual GGPOErrorCode Logv(const char *fmt, va_list list) { ::Logv(fmt, list); return GGPO_OK; }
+ 
+    virtual GGPOErrorCode SetFrameDelay(GGPOPlayerHandle player, int delay) { return GGPO_ERRORCODE_UNSUPPORTED; }
++   virtual GGPOErrorCode SetInputPredictor(GGPOPredictInputCallback predict) { return GGPO_ERRORCODE_UNSUPPORTED; }   /* DFIR fork */
+    virtual GGPOErrorCode SetDisconnectTimeout(int timeout) { return GGPO_ERRORCODE_UNSUPPORTED; }
+    virtual GGPOErrorCode SetDisconnectNotifyStart(int timeout) { return GGPO_ERRORCODE_UNSUPPORTED; }
+ };
+diff --git a/src/lib/ggpo/backends/p2p.cpp b/src/lib/ggpo/backends/p2p.cpp
+index 6aa0f37..5dcc4f9 100644
+--- a/src/lib/ggpo/backends/p2p.cpp
++++ b/src/lib/ggpo/backends/p2p.cpp
+@@ -373,7 +373,18 @@ Peer2PeerBackend::OnUdpProtocolPeerEvent(UdpProtocol::Event &evt, int queue)
+          if (!_local_connect_status[queue].disconnected) {
+             int current_remote_frame = _local_connect_status[queue].last_frame;
+             int new_remote_frame = evt.u.input.input.frame;
+-            ASSERT(current_remote_frame == -1 || new_remote_frame == (current_remote_frame + 1));
++            /*
++             * DFIR fork: the peer controls these. A wrong input size, a frame out of sequence, a first frame past
++             * any frame delay, or a frame far past ours (it would overflow the input queue) used to hit an ASSERT
++             * (exit). Ignore the input instead: a peer that keeps doing it stops sending usable input and times out.
++             */
++            if (evt.u.input.input.size != _input_size ||
++                (current_remote_frame == -1 ? new_remote_frame < 0 || new_remote_frame > 2 * GGPO_MAX_PREDICTION_FRAMES
++                                            : new_remote_frame != current_remote_frame + 1) ||
++                new_remote_frame > _sync.GetFrameCount() + INPUT_QUEUE_LENGTH / 2) {
++               Log("ignoring bad remote input for queue %d (frame %d, size %d).\n", queue, new_remote_frame, evt.u.input.input.size);
++               break;
++            }
+ 
+             _sync.AddRemoteInput(queue, evt.u.input.input);
+             // Notify the other endpoints which frame we received from a peer
+diff --git a/src/lib/ggpo/backends/p2p.h b/src/lib/ggpo/backends/p2p.h
+index f400f83..f398d50 100644
+--- a/src/lib/ggpo/backends/p2p.h
++++ b/src/lib/ggpo/backends/p2p.h
+@@ -30,6 +30,7 @@ public:
+    virtual GGPOErrorCode DisconnectPlayer(GGPOPlayerHandle handle);
+    virtual GGPOErrorCode GetNetworkStats(GGPONetworkStats *stats, GGPOPlayerHandle handle);
+    virtual GGPOErrorCode SetFrameDelay(GGPOPlayerHandle player, int delay);
++   virtual GGPOErrorCode SetInputPredictor(GGPOPredictInputCallback predict) { _sync.SetInputPredictor(predict); return GGPO_OK; }   /* DFIR fork */
+    virtual GGPOErrorCode SetDisconnectTimeout(int timeout);
+    virtual GGPOErrorCode SetDisconnectNotifyStart(int timeout);
+ 
+diff --git a/src/lib/ggpo/input_queue.cpp b/src/lib/ggpo/input_queue.cpp
+index ee143dc..8e1104b 100644
+--- a/src/lib/ggpo/input_queue.cpp
++++ b/src/lib/ggpo/input_queue.cpp
+@@ -35,6 +35,11 @@ InputQueue::Init(int id, int input_size)
+ 
+    _prediction.init(GameInput::NullFrame, NULL, input_size);
+ 
++   _predict = NULL;
++   for (int i = 0; i < ARRAY_SIZE(_predicted); i++) {
++      _predicted[i].init(GameInput::NullFrame, NULL, input_size);
++   }
++
+    /*
+     * This is safe because we know the GameInput is a proper structure (as in,
+     * no virtual methods, no contained classes, etc.).
+@@ -176,6 +181,18 @@ InputQueue::GetInput(int requested_frame, GameInput *input)
+     */
+    *input = _prediction;
+    input->frame = requested_frame;
++
++   if (_predict) {
++      /*
++       * DFIR fork: let the application replace GGPO's guess for this frame
++       * (it receives GGPO's guess and may keep it), and remember the guess
++       * used so AddDelayedInputToQueue checks the arriving input against it.
++       */
++      if (!_predict(_id, requested_frame, _last_added_frame, input->bits, input->size)) {
++         memcpy(input->bits, _prediction.bits, sizeof(input->bits));
++      }
++      _predicted[requested_frame % INPUT_QUEUE_LENGTH] = *input;
++   }
+    Log("returning prediction frame number %d (%d).\n", input->frame, _prediction.frame);
+ 
+    return false;
+@@ -244,7 +261,10 @@ InputQueue::AddDelayedInputToQueue(GameInput &input, int frame_number)
+        * remember the first input which was incorrect so we can report it
+        * in GetFirstIncorrectFrame()
+        */
+-      if (_first_incorrect_frame == GameInput::NullFrame && !_prediction.equal(input, true)) {
++      GameInput &guess = (_predict && _predicted[frame_number % INPUT_QUEUE_LENGTH].frame == frame_number)
++         ? _predicted[frame_number % INPUT_QUEUE_LENGTH]   /* DFIR fork: this frame's own guess */
++         : _prediction;
++      if (_first_incorrect_frame == GameInput::NullFrame && !guess.equal(input, true)) {
+          Log("frame %d does not match prediction.  marking error.\n", frame_number);
+          _first_incorrect_frame = frame_number;
+       }
+diff --git a/src/lib/ggpo/input_queue.h b/src/lib/ggpo/input_queue.h
+index 460a501..5f68008 100644
+--- a/src/lib/ggpo/input_queue.h
++++ b/src/lib/ggpo/input_queue.h
+@@ -9,6 +9,7 @@
+ #define _INPUT_QUEUE_H
+ 
+ #include "game_input.h"
++#include "ggponet.h"
+ 
+ #define INPUT_QUEUE_LENGTH    128
+ #define DEFAULT_INPUT_SIZE      4
+@@ -25,6 +26,7 @@ public:
+    int GetLength() { return _length; }
+ 
+    void SetFrameDelay(int delay) { _frame_delay = delay; }
++   void SetPredictor(GGPOPredictInputCallback predict) { _predict = predict; }   /* DFIR fork */
+    void ResetPrediction(int frame);
+    void DiscardConfirmedFrames(int frame);
+    bool GetConfirmedInput(int frame, GameInput *input);
+@@ -52,6 +54,15 @@ protected:
+ 
+    GameInput            _inputs[INPUT_QUEUE_LENGTH];
+    GameInput            _prediction;
++
++   /*
++    * DFIR fork: an optional predictor, and the guess actually returned for
++    * each predicted frame (indexed by frame % INPUT_QUEUE_LENGTH), so every
++    * arriving input is checked against its own frame's guess.  With no
++    * predictor every guess equals _prediction and the upstream logic is used.
++    */
++   GGPOPredictInputCallback _predict;
++   GameInput            _predicted[INPUT_QUEUE_LENGTH];
+ };
+ 
+ #endif
+diff --git a/src/lib/ggpo/main.cpp b/src/lib/ggpo/main.cpp
+index 01b6e6a..fb4e859 100644
+--- a/src/lib/ggpo/main.cpp
++++ b/src/lib/ggpo/main.cpp
+@@ -87,6 +87,15 @@ ggpo_set_frame_delay(GGPOSession *ggpo,
+    return ggpo->SetFrameDelay(player, frame_delay);
+ }
+ 
++GGPOErrorCode
++ggpo_set_input_predictor(GGPOSession *ggpo, GGPOPredictInputCallback predict)
++{
++   if (!ggpo) {
++      return GGPO_ERRORCODE_INVALID_SESSION;
++   }
++   return ggpo->SetInputPredictor(predict);
++}
++
+ GGPOErrorCode
+ ggpo_idle(GGPOSession *ggpo, int timeout)
+ {
+diff --git a/src/lib/ggpo/network/udp_proto.cpp b/src/lib/ggpo/network/udp_proto.cpp
+index 358b370..d7d0aa7 100644
+--- a/src/lib/ggpo/network/udp_proto.cpp
++++ b/src/lib/ggpo/network/udp_proto.cpp
+@@ -314,6 +314,12 @@ UdpProtocol::OnMsg(UdpMsg *msg, int len)
+       &UdpProtocol::OnInputAck,            /* InputAck */
+    };
+ 
++   /* DFIR fork: a packet shorter than the header is dropped before any field is read. */
++   if (len < (int)sizeof(msg->hdr)) {
++      Log("dropping runt packet (%d bytes).\n", len);
++      return;
++   }
++
+    // filter out messages that don't match what we expect
+    uint16 seq = msg->hdr.sequence_number;
+    if (msg->hdr.type != UdpMsg::SyncRequest &&
+@@ -442,7 +448,9 @@ UdpProtocol::LogMsg(const char *prefix, UdpMsg *msg)
+       Log("%s input ack.\n", prefix);
+       break;
+    default:
+-      ASSERT(FALSE && "Unknown UdpMsg type.");
++      /* DFIR fork: a peer controls this byte; log it instead of exiting the process. */
++      Log("%s unknown message type %d.\n", prefix, msg->hdr.type);
++      break;
+    }
+ }
+ 
+@@ -459,7 +467,8 @@ UdpProtocol::LogEvent(const char *prefix, const UdpProtocol::Event &evt)
+ bool
+ UdpProtocol::OnInvalid(UdpMsg *msg, int len)
+ {
+-   ASSERT(FALSE && "Invalid msg in UdpProtocol");
++   /* DFIR fork: a malformed or hostile packet is dropped, never a reason to exit the process. */
++   Log("dropping invalid message (type %d, %d bytes).\n", msg->hdr.type, len);
+    return false;
+ }
+ 
+@@ -533,7 +542,7 @@ UdpProtocol::OnInput(UdpMsg *msg, int len)
+        */
+       UdpMsg::connect_status* remote_status = msg->u.input.peer_connect_status;
+       for (int i = 0; i < ARRAY_SIZE(_peer_connect_status); i++) {
+-         ASSERT(remote_status[i].last_frame >= _peer_connect_status[i].last_frame);
++         /* DFIR fork: no ASSERT on the peer's numbers; MAX below already ignores a frame going back. */
+          _peer_connect_status[i].disconnected = _peer_connect_status[i].disconnected || remote_status[i].disconnected;
+          _peer_connect_status[i].last_frame = MAX(_peer_connect_status[i].last_frame, remote_status[i].last_frame);
+       }
+@@ -542,7 +551,18 @@ UdpProtocol::OnInput(UdpMsg *msg, int len)
+    /*
+     * Decompress the input.
+     */
+-   int last_received_frame_number = _last_received_input.frame;
++   /*
++    * DFIR fork: the peer controls every field below. Bound the bits by what actually arrived and by the buffer,
++    * and the input size by a GameInput, so a hostile packet can neither read past the packet nor write past the
++    * input; it is dropped instead.
++    */
++   int bits_offset = (int)((char *)msg->u.input.bits - (char *)msg);
++   if (msg->u.input.num_bits > MAX_COMPRESSED_BITS || (int)msg->u.input.num_bits > (len - bits_offset) * 8 ||
++       msg->u.input.input_size > GAMEINPUT_MAX_BYTES * GAMEINPUT_MAX_PLAYERS) {
++      Log("dropping malformed input message (%d bits, size %d, %d bytes).\n",
++          msg->u.input.num_bits, msg->u.input.input_size, len);
++      return false;
++   }
+    if (msg->u.input.num_bits) {
+       int offset = 0;
+       uint8 *bits = (uint8 *)msg->u.input.bits;
+@@ -558,12 +578,18 @@ UdpProtocol::OnInput(UdpMsg *msg, int len)
+           * Keep walking through the frames (parsing bits) until we reach
+           * the inputs for the frame right after the one we're on.
+           */
+-         ASSERT(currentFrame <= (_last_received_input.frame + 1));
++         if (currentFrame > _last_received_input.frame + 1) {   /* DFIR fork: a gap: drop the rest */
++            Log("dropping input from frame %d: expected %d.\n", currentFrame, _last_received_input.frame + 1);
++            break;
++         }
+          bool useInputs = currentFrame == _last_received_input.frame + 1;
++         bool malformed = false;
+ 
+-         while (BitVector_ReadBit(bits, &offset)) {
++         while (offset < numBits && BitVector_ReadBit(bits, &offset)) {
++            if (offset + 1 + BITVECTOR_NIBBLE_SIZE > numBits) { malformed = true; break; }   /* DFIR fork */
+             int on = BitVector_ReadBit(bits, &offset);
+             int button = BitVector_ReadNibblet(bits, &offset);
++            if (button >= msg->u.input.input_size * 8) { malformed = true; break; }        /* DFIR fork */
+             if (useInputs) {
+                if (on) {
+                   _last_received_input.set(button);
+@@ -572,7 +598,10 @@ UdpProtocol::OnInput(UdpMsg *msg, int len)
+                }
+             }
+          }
+-         ASSERT(offset <= numBits);
++         if (malformed || offset > numBits) {   /* DFIR fork: was an ASSERT */
++            Log("dropping malformed input bits at frame %d.\n", currentFrame);
++            break;
++         }
+ 
+          /*
+           * Now if we want to use these inputs, go ahead and send them to
+@@ -583,7 +612,6 @@ UdpProtocol::OnInput(UdpMsg *msg, int len)
+              * Move forward 1 frame in the stream.
+              */
+             char desc[1024];
+-            ASSERT(currentFrame == _last_received_input.frame + 1);
+             _last_received_input.frame = currentFrame;
+ 
+             /*
+@@ -609,7 +637,7 @@ UdpProtocol::OnInput(UdpMsg *msg, int len)
+          currentFrame++;
+       }
+    }
+-   ASSERT(_last_received_input.frame >= last_received_frame_number);
++   /* DFIR fork: no ASSERT here; the checks above only ever move the frame forward. */
+ 
+    /*
+     * Get rid of our buffered input
+diff --git a/src/lib/ggpo/sync.cpp b/src/lib/ggpo/sync.cpp
+index fd134fe..c62df91 100644
+--- a/src/lib/ggpo/sync.cpp
++++ b/src/lib/ggpo/sync.cpp
+@@ -9,7 +9,8 @@
+ 
+ Sync::Sync(UdpMsg::connect_status *connect_status) :
+  _local_connect_status(connect_status),
+- _input_queues(NULL)
++ _input_queues(NULL),
++ _predict(NULL)
+ {
+    _framecount = 0;
+    _last_confirmed_frame = -1;
+@@ -249,6 +250,7 @@ Sync::CreateQueues(Config &config)
+ 
+    for (int i = 0; i < _config.num_players; i++) {
+       _input_queues[i].Init(i, _config.input_size);
++      _input_queues[i].SetPredictor(_predict);
+    }
+    return true;
+ }
+@@ -280,6 +282,15 @@ Sync::SetFrameDelay(int queue, int delay)
+    _input_queues[queue].SetFrameDelay(delay);
+ }
+ 
++void
++Sync::SetInputPredictor(GGPOPredictInputCallback predict)
++{
++   _predict = predict;
++   for (int i = 0; _input_queues && i < _config.num_players; i++) {
++      _input_queues[i].SetPredictor(predict);
++   }
++}
++
+ 
+ void
+ Sync::ResetPrediction(int frameNumber)
+diff --git a/src/lib/ggpo/sync.h b/src/lib/ggpo/sync.h
+index 46d8c96..db5f511 100644
+--- a/src/lib/ggpo/sync.h
++++ b/src/lib/ggpo/sync.h
+@@ -46,6 +46,7 @@ public:
+ 
+    void SetLastConfirmedFrame(int frame);
+    void SetFrameDelay(int queue, int delay);
++   void SetInputPredictor(GGPOPredictInputCallback predict);   /* DFIR fork */
+    bool AddLocalInput(int queue, GameInput &input);
+    void AddRemoteInput(int queue, GameInput &input);
+    int GetConfirmedInputs(void *values, int size, int frame);
+@@ -95,6 +96,7 @@ protected:
+    int            _max_prediction_frames;
+ 
+    InputQueue     *_input_queues;
++   GGPOPredictInputCallback _predict;   /* DFIR fork: NULL = upstream prediction */
+ 
+    RingBuffer<Event, 32> _event_queue;
+    UdpMsg::connect_status *_local_connect_status;

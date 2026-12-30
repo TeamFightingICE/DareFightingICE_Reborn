@@ -1,0 +1,28 @@
+<!-- Runs the Unity EditMode tests in Assets/Tests/EditMode against the core and the GGPO netcode
+     outside Unity (x64, GGPO.dll + its VC runtime copied next to the test assembly):
+       dotnet test Tools/CoreTests/Tests/DFIR.Core.Tests.csproj -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../Assets/Tests/EditMode/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../../Assets/Plugins/x86_64/GGPO.dll" Link="GGPO.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../Assets/Plugins/x86_64/vcruntime140.dll" Link="vcruntime140.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../Assets/Plugins/x86_64/vcruntime140_1.dll" Link="vcruntime140_1.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/DFIR.Core.csproj" />
+    <ProjectReference Include="../Netcode/DFIR.Netcode.csproj" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

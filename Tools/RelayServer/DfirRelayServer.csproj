@@ -1,0 +1,25 @@
+<!-- The room / relay server for online matches (run it on the third PC or any server; no Unity needed).
+     Options and examples: see Program.cs or run it with the help option. Builds:
+       dotnet run (project Tools/RelayServer), options after the double dash separator
+       dotnet publish Tools/RelayServer -c Release -r win-x64 -o Builds/RelayServer   (self-contained .exe for another PC)
+     The server code itself lives in Assets/Scripts/Netcode/Relay (shared with the game and the tests). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>DfirRelayServer</AssemblyName>
+    <RootNamespace>DFIR.RelayHost</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SelfContained Condition="'$(RuntimeIdentifier)' != ''">true</SelfContained>
+    <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../../Assets/Scripts/Netcode/Relay/NetworkProfile.cs" Link="Shared/NetworkProfile.cs" />
+    <Compile Include="../../Assets/Scripts/Netcode/Relay/RelayProtocol.cs" Link="Shared/RelayProtocol.cs" />
+    <Compile Include="../../Assets/Scripts/Netcode/Relay/RelayServer.cs" Link="Shared/RelayServer.cs" />
+  </ItemGroup>
+</Project>

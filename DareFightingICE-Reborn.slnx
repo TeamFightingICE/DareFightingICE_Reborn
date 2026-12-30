@@ -1,4 +1,11 @@
 ﻿<Solution>
+  <Project Path="DFIR.Tests.EditMode.csproj" />
+  <Project Path="DFIR.Core.csproj" />
+  <Project Path="DFIR.Game.csproj" />
+  <Project Path="DFIR.Netcode.csproj" />
   <Project Path="Assembly-CSharp-Editor.csproj" />
   <Project Path="Assembly-CSharp.csproj" />
+  <Project Path="Tools/CoreTests/Core/DFIR.Core.csproj" />
+  <Project Path="Tools/CoreTests/Netcode/DFIR.Netcode.csproj" />
+  <Project Path="Tools/CoreTests/Tests/DFIR.Core.Tests.csproj" />
 </Solution>
